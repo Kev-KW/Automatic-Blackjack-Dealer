@@ -7,7 +7,7 @@ import os
 
 
 def main() -> None:
-    """Start the GUI application without starting card vision."""
+    """Start the GUI application and its mechanical/card-reader pipeline."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",

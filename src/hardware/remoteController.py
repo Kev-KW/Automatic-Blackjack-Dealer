@@ -3,6 +3,7 @@
 import time
 import os
 import queue
+import sys
 
 try:
     from rpi_rf import RFDevice
@@ -24,10 +25,16 @@ class RemoteController:
         self.last_key = None
         self.last_time = 0.0
         self.repeat_count = 0
+        self.reported = False
 
     def start(self) -> None:
         self.device.enable_rx()
         self.last_timestamp = self.device.rx_code_timestamp
+        print(
+            f"RF receiver enabled on BCM GPIO {settings.RX_PIN}.",
+            file=sys.__stdout__,
+            flush=True,
+        )
 
     def read_press(self) -> tuple[int, str] | None:
         timestamp = self.device.rx_code_timestamp
@@ -46,14 +53,21 @@ class RemoteController:
             self.repeat_count += 1
         else:
             self.repeat_count = 1
+            self.reported = False
         self.last_key = key
         self.last_time = now
 
-        if self.repeat_count < settings.CONFIRM_REPEATS:
+        if self.repeat_count < settings.CONFIRM_REPEATS or self.reported:
             return None
+        self.reported = True
 
         for action_code, (remote, action) in settings.ACTION_MAPPINGS.items():
             if key == action_code:
+                print(
+                    f"Remote {remote}: {action.upper()} ({key})",
+                    file=sys.__stdout__,
+                    flush=True,
+                )
                 return remote, action
         print(f"Unrecognized RF code: {key}")
         return None
@@ -137,12 +151,7 @@ def create_remote_controller(mode: str | None = None) -> RemoteController | Virt
         _virtual_controller = VirtualRemoteController()
         return _virtual_controller
     if mode == "hardware":
-        try:
-            return RemoteController()
-        except RuntimeError as error:
-            print(f"{error}")
-            print("Hardware RF unavailable; using virtual remotes.")
-            return VirtualRemoteController()
+        return RemoteController()
     if os.name == "nt" or RFDevice is None:
         print("Raspberry Pi RF library unavailable; using virtual remotes.")
         return VirtualRemoteController()

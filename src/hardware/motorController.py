@@ -1,4 +1,4 @@
-"""L298N DC card feeder and stepper control for the blackjack dealer."""
+"""DC card-feeder and stepper control for the blackjack dealer."""
 
 import os
 import sys
@@ -12,25 +12,25 @@ except ImportError:
     GPIO = None
 
 
-# PLACEHOLDER L298N WIRING - change these BCM pins before hardware testing.
-DC_ENABLE_PIN = 18
-DC_IN1_PIN = 23
-DC_IN2_PIN = 24
+# Tested two-pin DC card-feeder controls.
+DC_PIN_1 = 6
+DC_PIN_2 = 5
+DC_DISPENSE_TIME = 0.125
+DC_PUSH_BACK_TIME = 2.5 * DC_DISPENSE_TIME
 
 # Raspberry Pi BCM pins used by the existing AC/stepper circuit.
 AC_STEP_PIN = 19
 AC_DIR_PIN = 13
 
-DC_RUN_SECONDS = 2.0
 STEPS_PER_REV = 800
-STEP_DELAY_SECONDS = 0.005
+STEP_DELAY_SECONDS = 0.002
 CENTER_STEPS = 200
 
 
 def terminal_log(message: str) -> None:
     print(message, file=sys.__stdout__, flush=True)
 
-# Existing 800-pulse/revolution stepper positions.
+# Existing five physical table positions (pos 3 is the dealer)
 POSITION_STEPS = {
     1: 50,
     2: 125,
@@ -66,20 +66,15 @@ class MotorController:
         GPIO.setmode(GPIO.BCM)
         GPIO.setup(AC_STEP_PIN, GPIO.OUT, initial=GPIO.LOW)
         GPIO.setup(AC_DIR_PIN, GPIO.OUT, initial=GPIO.LOW)
-        GPIO.setup(DC_ENABLE_PIN, GPIO.OUT, initial=GPIO.LOW)
-        GPIO.setup(DC_IN1_PIN, GPIO.OUT, initial=GPIO.LOW)
-        GPIO.setup(DC_IN2_PIN, GPIO.OUT, initial=GPIO.LOW)
-
-        self.dc_pwm = GPIO.PWM(DC_ENABLE_PIN, 1000)
-        self.dc_pwm.start(0)
+        GPIO.setup(DC_PIN_1, GPIO.OUT, initial=GPIO.LOW)
+        GPIO.setup(DC_PIN_2, GPIO.OUT, initial=GPIO.LOW)
         self.initialized = True
         terminal_log("Motor controller initialized.")
 
     def move_to_position(self, position: int) -> None:
         if position not in POSITION_STEPS:
             raise ValueError(f"Unknown table position: {position}")
-        target_steps = POSITION_STEPS[position]
-        self.move_to_steps(target_steps)
+        self.move_to_steps(POSITION_STEPS[position])
 
     def move_to_steps(self, target_steps: int) -> None:
         if not self.initialized:
@@ -107,46 +102,70 @@ class MotorController:
         else:
             direction = GPIO.HIGH if difference > 0 else GPIO.LOW
             GPIO.output(AC_DIR_PIN, direction)
-            time.sleep(0.01)
+            time.sleep(0.005)
             for _ in range(abs(difference)):
                 GPIO.output(AC_STEP_PIN, GPIO.HIGH)
                 time.sleep(STEP_DELAY_SECONDS)
                 GPIO.output(AC_STEP_PIN, GPIO.LOW)
+                self.current_position_steps += 1 if difference > 0 else -1
                 time.sleep(STEP_DELAY_SECONDS)
 
         self.current_position_steps = target_steps
-
-    def dispense_card(self, recipient: str) -> None:
-        if not self.initialized:
-            raise RuntimeError("Motor controller is not started.")
-
-        terminal_log(
-            f"DC motor: feed 1 card to {recipient} "
-            f"for {DC_RUN_SECONDS:.1f} seconds."
-        )
-        time.sleep(settings.TERMINAL_ACTION_DELAY_SECONDS)
-        if self.dry_run:
-            terminal_log(
-                f"Motor dry-run: DC feeder on for "
-                f"{DC_RUN_SECONDS:.1f}s for {recipient}."
-            )
-            time.sleep(0.05)
-            return
-
-        terminal_log(f"DC feeder running for {recipient}.")
-        GPIO.output(DC_IN1_PIN, GPIO.HIGH)
-        GPIO.output(DC_IN2_PIN, GPIO.LOW)
-        self.dc_pwm.ChangeDutyCycle(100)
-        time.sleep(DC_RUN_SECONDS)
-        self.dc_pwm.ChangeDutyCycle(0)
-        GPIO.output(DC_IN1_PIN, GPIO.LOW)
-        GPIO.output(DC_IN2_PIN, GPIO.LOW)
 
     def position_for_steps(self, steps: int) -> int:
         for position, position_steps in POSITION_STEPS.items():
             if position_steps == steps:
                 return position
         return steps
+
+    def dispense_card(self, recipient: str) -> None:
+        if not self.initialized:
+            raise RuntimeError("Motor controller is not started.")
+
+        terminal_log(f"DC motor: feed 1 card to {recipient}.")
+        if self.dry_run:
+            terminal_log(f"Motor dry-run: one DC feeder cycle for {recipient}.")
+            return
+
+        try:
+            terminal_log("DC feeder: ON")
+            GPIO.output(DC_PIN_1, GPIO.HIGH)
+            time.sleep(DC_DISPENSE_TIME)
+
+            GPIO.output(DC_PIN_1, GPIO.LOW)
+            time.sleep(DC_DISPENSE_TIME)
+
+            GPIO.output(DC_PIN_2, GPIO.HIGH)
+            GPIO.output(DC_PIN_1, GPIO.LOW)
+            time.sleep(2.5 * DC_DISPENSE_TIME)
+
+            terminal_log("DC feeder: OFF")
+            GPIO.output(DC_PIN_2, GPIO.LOW)
+            time.sleep(2.5)
+        finally:
+            GPIO.output(DC_PIN_1, GPIO.LOW)
+            GPIO.output(DC_PIN_2, GPIO.LOW)
+
+    def push_card_back(self) -> None:
+        """Pulse PIN2 to reseat a card before a final recognition attempt."""
+        if not self.initialized:
+            raise RuntimeError("Motor controller is not started.")
+        terminal_log("DC recovery: pushing card back into the holder.")
+        if self.dry_run:
+            terminal_log(
+                "Motor dry-run: PIN1 LOW, PIN2 HIGH for "
+                f"{DC_PUSH_BACK_TIME:.4f}s."
+            )
+            return
+
+        try:
+            GPIO.output(DC_PIN_1, GPIO.LOW)
+            GPIO.output(DC_PIN_2, GPIO.HIGH)
+            time.sleep(DC_PUSH_BACK_TIME)
+        finally:
+            GPIO.output(DC_PIN_1, GPIO.LOW)
+            GPIO.output(DC_PIN_2, GPIO.LOW)
+        time.sleep(DC_DISPENSE_TIME)
 
     def close(self) -> None:
         if not self.initialized:
@@ -156,10 +175,15 @@ class MotorController:
             return
 
         try:
-            self.dc_pwm.ChangeDutyCycle(0)
-            GPIO.output(DC_IN1_PIN, GPIO.LOW)
-            GPIO.output(DC_IN2_PIN, GPIO.LOW)
+            GPIO.output(DC_PIN_1, GPIO.LOW)
+            GPIO.output(DC_PIN_2, GPIO.LOW)
             GPIO.output(AC_STEP_PIN, GPIO.LOW)
         finally:
-            GPIO.cleanup()
+            # Leave the RXB6 receiver GPIO active between blackjack games.
+            GPIO.cleanup([
+                AC_STEP_PIN,
+                AC_DIR_PIN,
+                DC_PIN_1,
+                DC_PIN_2,
+            ])
             self.initialized = False

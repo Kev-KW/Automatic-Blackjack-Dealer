@@ -42,7 +42,13 @@ def select_player_count(remote: RemoteController) -> int:
     player_count = 1
     screen.show_setup(player_count)
     print(f"SELECT NUMBER PLAYERS {player_count}")
-    print("Virtual: press A to cycle 1-4 players; press B to confirm.")
+    if isinstance(remote, VirtualRemoteController):
+        print("Virtual: press A to cycle 1-4 players; press B to confirm.")
+    else:
+        print(
+            "Hardware: press ON/HIT on any remote to cycle 1-4 players; "
+            "press OFF/STAND on any remote to confirm."
+        )
 
     while True:
         _, action = read_press(remote)

@@ -1,18 +1,11 @@
-"""Play a placeholder blackjack game using Raspberry Pi remotes.
- TODO: 
-    1. RASPPI CAM
-    2. AC Motor Movement based on player count
-    3. DC Motor Card Dispense
-    4. LCD screen display
+"""Run the mechanical blackjack game with four-square card recognition."""
 
-"""
-
-import random
 import re
 import sys
 import time
 
 from src import settings
+from src.cv.card_recognition import CardReader, CardRecognitionError
 from src.hardware.motorController import MotorController
 from src.hardware.remoteController import RemoteController
 
@@ -72,11 +65,6 @@ class Player:
         self.stood = True
 
 
-def get_card() -> int:
-    """Return a placeholder card value until card tracking is integrated."""
-    return random.randint(1, 10)
-
-
 def display_card_value(value: int) -> str:
     return "A" if value == 1 else str(value)
 
@@ -98,9 +86,54 @@ def next_active_position(
     return None
 
 
-def add_card(player: Player) -> int:
-    card = get_card()
-    player.add_card(card)
+def add_card(
+    reader: CardReader,
+    motors: MotorController,
+    player: Player,
+) -> int:
+    """Recognize a card, reseating it after two failed scan passes."""
+    for scan_pass in range(1, 4):
+        try:
+            card = reader.read_card(
+                max_attempts=settings.CARD_READ_MAX_ATTEMPTS,
+                confirm_frames=settings.CARD_CONFIRM_FRAMES,
+                debug=settings.CARD_RECOGNITION_DEBUG,
+            )
+            player.add_card(card)
+            return card
+        except CardRecognitionError as error:
+            if scan_pass == 1:
+                terminal_log(
+                    "Card recognition failed once; retrying without moving card."
+                )
+                continue
+            if scan_pass == 2:
+                terminal_log(
+                    "Card recognition failed twice; reseating card before "
+                    "final scan."
+                )
+                motors.push_card_back()
+                continue
+            raise CardRecognitionError(
+                "Card recognition failed after retry and motor recovery."
+            ) from error
+
+    raise AssertionError("Unreachable card-recognition state")
+
+
+def deal_card(
+    reader: CardReader,
+    motors: MotorController,
+    player: Player,
+    recipient: str,
+) -> int:
+    """Scan and record the visible card before physically dispensing it."""
+    card = add_card(reader, motors, player)
+    terminal_log(
+        f"Card Detected: {display_card_value(card)} for {recipient}."
+    )
+    motors.dispense_card(recipient)
+    terminal_log(f"Fed {recipient} card {display_card_value(card)}")
     return card
 
 
@@ -181,6 +214,8 @@ def read_action(
 
 
 def play_player(
+    reader: CardReader,
+    motors: MotorController,
     remote: RemoteController,
     players: list[Player],
     dealer: Player,
@@ -200,7 +235,12 @@ def play_player(
             player.mark_stood()
             break
 
-        add_card(player)
+        deal_card(
+            reader,
+            motors,
+            player,
+            f"Player {player_number}",
+        )
         display_table(
             players,
             dealer,
@@ -217,13 +257,15 @@ def play_player(
 
 
 def play_dealer(
+    reader: CardReader,
+    motors: MotorController,
     players: list[Player],
     dealer: Player,
 ) -> None:
     display_table(players, dealer, dealer.hand, dealer_revealed=True)
     while dealer.hand < 17:
         time.sleep(DEALER_DRAW_DELAY_SECONDS)
-        add_card(dealer)
+        deal_card(reader, motors, dealer, "Dealer")
         display_table(players, dealer, dealer.hand, dealer_revealed=True)
         if dealer.hand > 21:
             dealer.mark_busted()
@@ -250,22 +292,28 @@ def report_results(players: list[Player], dealer: Player) -> None:
 def game(
     player_count: int,
     remote: RemoteController,
+    reader: CardReader | None = None,
 ) -> None:
     if not 1 <= player_count <= 4:
         raise ValueError("The number of players must be between 1 and 4.")
 
     players = [Player() for _ in range(player_count)]
     dealer = Player()
-    motors = MotorController()
-    motors.start()
+    owns_reader = reader is None
+    if reader is None:
+        reader = CardReader()
+    motors = None
 
     try:
+        motors = MotorController()
+        motors.start()
         physical_positions = [1, 2, 4, 5][:player_count]
 
         terminal_log(
             "Initial deal: one card to each player, then the dealer."
         )
         time.sleep(settings.TERMINAL_ACTION_DELAY_SECONDS)
+        dealer_visible_total = 0
         for _ in range(2):
             for physical_position, player in zip(
                 physical_positions,
@@ -273,29 +321,23 @@ def game(
                 strict=True,
             ):
                 motors.move_to_position(physical_position)
-                motors.dispense_card(
-                    f"Player {player_number_for_position(physical_position)}"
+                time.sleep(settings.TERMINAL_ACTION_DELAY_SECONDS)
+                player_number = player_number_for_position(physical_position)
+                deal_card(
+                    reader,
+                    motors,
+                    player,
+                    f"Player {player_number}",
                 )
-                card = add_card(player)
-                terminal_log(
-                    f"Fed Player {player_number_for_position(physical_position)} "
-                    f"card {display_card_value(card)}"
-                )
-                terminal_log(
-                    f"Card Detected: {display_card_value(card)} "
-                    f"for Player {player_number_for_position(physical_position)}."
-                )
-                dealer_visible_total = dealer.hand
                 display_table(players, dealer, dealer_visible_total)
                 time.sleep(settings.TERMINAL_ACTION_DELAY_SECONDS)
 
             motors.move_to_position(3)
-            motors.dispense_card("Dealer")
-            card = add_card(dealer)
-            terminal_log(f"Fed Dealer card {display_card_value(card)}")
-            terminal_log(f"Card Detected: {display_card_value(card)} for Dealer.")
+            time.sleep(settings.TERMINAL_ACTION_DELAY_SECONDS)
+            deal_card(reader, motors, dealer, "Dealer")
 
-            dealer_visible_total = dealer.hand
+            if len(dealer.cards) == 1:
+                dealer_visible_total = dealer.cards[0]
             display_table(players, dealer, dealer_visible_total)
             time.sleep(settings.TERMINAL_ACTION_DELAY_SECONDS)
 
@@ -314,7 +356,6 @@ def game(
                 continue
 
             physical_position = physical_positions[index - 1]
-            dealer_visible_total = dealer.hand
             display_table(
                 players,
                 dealer,
@@ -343,15 +384,7 @@ def game(
                     time.sleep(settings.TERMINAL_ACTION_DELAY_SECONDS)
                     break
 
-                motors.dispense_card(f"Player {index}")
-                card = add_card(player)
-                terminal_log(
-                    f"Fed Player {index} card {display_card_value(card)}"
-                )
-                terminal_log(
-                    f"Card Detected: {display_card_value(card)} "
-                    f"for Player {index}."
-                )
+                deal_card(reader, motors, player, f"Player {index}")
                 display_table(
                     players,
                     dealer,
@@ -391,10 +424,7 @@ def game(
         )
         while dealer.hand < 17:
             time.sleep(DEALER_DRAW_DELAY_SECONDS)
-            motors.dispense_card("Dealer")
-            card = add_card(dealer)
-            terminal_log(f"Fed Dealer card {display_card_value(card)}")
-            terminal_log(f"Card Detected: {display_card_value(card)} for Dealer.")
+            deal_card(reader, motors, dealer, "Dealer")
             display_table(
                 players,
                 dealer,
@@ -409,7 +439,10 @@ def game(
                 dealer.mark_blackjack()
                 break
     finally:
-        motors.close()
+        if motors is not None:
+            motors.close()
+        if owns_reader:
+            reader.close()
 
     report_results(players, dealer)
 

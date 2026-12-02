@@ -1,0 +1,39 @@
+{
+    "camera": {
+        "width": 640,
+        "height": 480,
+        "fps": 30,
+        "exposure_us": 10000,
+        "analogue_gain": 1.0,
+        "colour_gains": null,
+        "warmup_seconds": 1.0
+    },
+    "black_threshold": 100,
+    "white_threshold": 155,
+    "regions": {
+        "top_left": {
+            "x": 385,
+            "y": 322,
+            "w": 121,
+            "h": 63
+        },
+        "top_right": {
+            "x": 216,
+            "y": 323,
+            "w": 108,
+            "h": 58
+        },
+        "bottom_left": {
+            "x": 393,
+            "y": 155,
+            "w": 113,
+            "h": 65
+        },
+        "bottom_right": {
+            "x": 210,
+            "y": 160,
+            "w": 116,
+            "h": 58
+        }
+    }
+}

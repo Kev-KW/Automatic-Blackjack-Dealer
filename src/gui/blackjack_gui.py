@@ -31,17 +31,11 @@ FONT_FAMILY = "Consolas"
 UPDATE_INTERVAL = 150
 MAX_OUTPUT_LINES = 1000
 
-# Layout proportions
 TOP_RATIO = 0.55
 BOTTOM_RATIO = 0.45
 
-# Fixed-width area so text never shifts horizontally
 TABLE_COLUMNS = 36
 
-
-# ============================================================
-# THREAD-SAFE OUTPUT
-# ============================================================
 
 class ScreenOutput(TextIOBase):
 
@@ -121,14 +115,8 @@ def run():
     )
 
     # ========================================================
-    # FIXED-POSITION GAME TABLE
+    # GAME TABLE
     # ========================================================
-
-    # This label maintains a constant character width.
-    # It is centered as one complete block, not line-by-line.
-    #
-    # Changing card values or adding STAND/BUST does not
-    # change where the table begins.
 
     table_label = tk.Label(
         top_frame,
@@ -167,9 +155,6 @@ def run():
     # ========================================================
     # FOOTER
     # ========================================================
-
-    # One Text widget, no scrollbar.
-    # Same font size as the blackjack table.
 
     footer = tk.Text(
         bottom_frame,
@@ -259,9 +244,7 @@ def run():
         while footer_lines and not footer_lines[-1].strip():
             footer_lines.pop()
 
-        # Do not strip or pad table rows.
-        # Original spacing is preserved exactly.
-
+  
         return table_lines, footer_lines
 
     # ========================================================

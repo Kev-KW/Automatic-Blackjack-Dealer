@@ -1,0 +1,4 @@
+opencv-python
+picamera2
+RPi.GPIO
+rpi-rf
